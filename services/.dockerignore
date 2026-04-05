@@ -1,0 +1,11 @@
+.classpath
+.project
+.settings/
+target/
+**/target/
+.git
+.gitignore
+*.iml
+*.iws
+*.ipr
+.idea/

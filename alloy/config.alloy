@@ -1,0 +1,44 @@
+discovery.docker "linux" {
+  host = "unix:///var/run/docker.sock"
+}
+
+
+discovery.relabel "logs_integrations_docker" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex = "/(.*)"
+    target_label = "service_name"
+  }
+
+  rule {
+    source_labels = ["service_name"]
+    regex = "^(loki|grafana|tempo|alloy|otel-collector)$"
+    target_label = "workload_type"
+    replacement = "infrastructure"
+  }
+
+  rule {
+    source_labels = ["workload_type"]
+    regex = "^$"
+    target_label = "workload_type"
+    replacement = "business"
+  }
+}
+
+loki.source.docker "default" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.docker.linux.targets
+  labels     = {"platform" = "docker"}
+  relabel_rules = discovery.relabel.logs_integrations_docker.rules
+  forward_to = [loki.write.default.receiver]
+}
+
+
+loki.write "default" {
+	endpoint {
+		//url = "http://otel-collector:3500/loki/api/v1/push"
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

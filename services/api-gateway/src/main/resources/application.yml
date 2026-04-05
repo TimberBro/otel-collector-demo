@@ -1,0 +1,16 @@
+server:
+  port: 8080
+
+producer:
+  service:
+    url: ${PRODUCER_SERVICE_URL:http://localhost:8081}
+
+storage:
+  service:
+    url: ${STORAGE_SERVICE_URL:http://localhost:8083}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics

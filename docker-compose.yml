@@ -1,0 +1,263 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.7.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    security_opt:
+      - label=disable
+    networks:
+      - observability
+
+  kafka:
+    image: confluentinc/cp-kafka:7.7.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    security_opt:
+      - label=disable
+    networks:
+      - observability
+
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:latest
+    container_name: kafka-ui
+    ports:
+      - "8090:8080"
+    environment:
+      DYNAMIC_CONFIG_ENABLED: 'true'
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      - kafka
+    security_opt:
+      - label=disable
+    networks:
+      - observability
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: orders
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    security_opt:
+      - label=disable
+    networks:
+      - observability
+
+  prometheus:
+    image: prom/prometheus:v3.5.1
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    security_opt:
+      - label=disable
+    networks:
+      - observability
+
+  loki:
+    image: grafana/loki:3
+    container_name: loki
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./loki/loki-config.yml:/etc/loki/local-config.yaml
+      - loki_data:/loki
+    command: -config.file=/etc/loki/local-config.yaml
+    security_opt:
+      - label=disable
+    networks:
+      - observability
+
+  tempo:
+    image: grafana/tempo:2.9.1
+    container_name: tempo
+    ports:
+      - "3200:3200"
+    volumes:
+      - ./tempo/tempo-local.yml:/etc/tempo.yaml
+      - tempo_data:/var/tempo
+    command: -config.file=/etc/tempo.yaml
+    security_opt:
+      - label=disable
+    networks:
+      - observability
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.148.0
+    container_name: otel-collector
+    ports:
+      - "4317:4317"
+      - "8889:8889"
+    volumes:
+      - ./otel-collector/otel-config.yml:/etc/otelcol/config.yaml
+    command: --config=/etc/otelcol/config.yaml
+    security_opt:
+      - label=disable
+    networks:
+      - observability
+
+  alloy:
+    image: grafana/alloy:v1.14.2
+    container_name: alloy
+    ports:
+      - "12345:12345"
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --server.http.listen-addr=0.0.0.0:12345
+    depends_on:
+      - loki
+    security_opt:
+      - label=disable
+    networks:
+      - observability
+
+  grafana:
+    image: grafana/grafana:12.3
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - grafana_data:/var/lib/grafana
+    security_opt:
+      - label=disable
+    networks:
+      - observability
+
+  storage:
+    build:
+      context: ./services/
+      dockerfile: Dockerfile
+      target: storage
+    container_name: storage
+    ports:
+      - "8083:8080"
+    environment:
+      JAVA_TOOL_OPTIONS: >-
+        -javaagent:/otel/opentelemetry-javaagent.jar
+        -Dotel.service.name=storage
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orders
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: postgres
+      OTEL_LOG_EXPORTER: none
+    depends_on:
+      postgres:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    networks:
+      - observability
+
+  producer:
+    build:
+      context: ./services/
+      dockerfile: Dockerfile
+      target: producer
+    container_name: producer
+    ports:
+      - "8081:8080"
+    environment:
+      JAVA_TOOL_OPTIONS: >-
+        -javaagent:/otel/opentelemetry-javaagent.jar
+        -Dotel.service.name=producer
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      OTEL_LOG_EXPORTER: none
+    depends_on:
+      kafka:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    networks:
+      - observability
+
+  consumer:
+    build:
+      context: ./services/
+      dockerfile: Dockerfile
+      target: consumer
+    container_name: consumer
+    ports:
+      - "8082:8080"
+    environment:
+      JAVA_TOOL_OPTIONS: >-
+        -javaagent:/otel/opentelemetry-javaagent.jar
+        -Dotel.service.name=consumer
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      OTEL_LOG_EXPORTER: none
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      STORAGE_SERVICE_URL: http://storage:8080
+    depends_on:
+      kafka:
+        condition: service_started
+      storage:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    networks:
+      - observability
+
+  api-gateway:
+    build:
+      context: ./services/
+      dockerfile: Dockerfile
+      target: api-gateway
+    container_name: api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      JAVA_TOOL_OPTIONS: >-
+        -javaagent:/otel/opentelemetry-javaagent.jar
+        -Dotel.service.name=api-gateway
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      OTEL_LOG_EXPORTER: none
+      PRODUCER_SERVICE_URL: http://producer:8080
+      STORAGE_SERVICE_URL: http://storage:8080
+    security_opt:
+      - label=disable
+    depends_on:
+      producer:
+        condition: service_started
+      storage:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    networks:
+      - observability
+
+volumes:
+  postgres_data:
+  loki_data:
+  tempo_data:
+  grafana_data:
+
+networks:
+  observability:
+    driver: bridge
